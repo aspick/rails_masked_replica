@@ -192,7 +192,9 @@ when nothing was synced yet, or when the target cannot be read. There is also
 
 The gem drops only the tables it created (those listed in `_sync_status`): tables that lost their
 `sync` tag, were dropped from the source or can no longer be synced. Other tables on the target are
-left alone, and a synced table whose name is already taken by one of them is not copied.
+left alone, and a synced table whose name is already taken by one of them is not copied. Next to each
+synced table the sync uses the names `<table>_new`, `<table>_pkey` and `<table>_new_pkey`; a synced
+table with one of those names is not copied.
 
 Do not create views, foreign keys or other objects that depend on the synced tables: the swap drops
 the previous copy, so such a table would fail to swap and keep its old data.
@@ -209,10 +211,14 @@ the previous copy, so such a table would fail to swap and keep its old data.
 
 ## Limitations
 
-- One source schema per configuration. Views and materialized views are not copied; partitioned tables
-  are copied through their parent.
+- One source schema per configuration. Views and materialized views are not copied. Partitioned tables
+  are copied through their parent; a table that inherits from another (`INHERITS`) is copied as its own
+  table, and its rows are not repeated in the parent's copy.
 - Tables without a primary key cannot be synced.
-- Each run keeps a transaction open on the source for its whole duration.
+- Each run keeps a transaction open on the source for its whole duration. Its sessions lift
+  `statement_timeout` and `idle_in_transaction_session_timeout` set for the role, and pin the settings
+  that change how values are written as text (time zone, date and interval styles, `lc_monetary`,
+  `xmloption`).
 
 ## Development
 
