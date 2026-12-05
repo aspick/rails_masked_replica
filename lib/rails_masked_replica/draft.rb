@@ -16,6 +16,9 @@ module RailsMaskedReplica
     end
 
     def to_s
+      missing = (@only || []) - @catalog_tables.map(&:name)
+      return "# No such table: #{missing.join(", ")}\n" unless missing.empty?
+
       sections = @catalog_tables.sort_by(&:name).filter_map { |table| section(table) }
       return "# Every table and column already has a valid #{Tags.hint(@prefix)} tag.\n" if sections.empty?
 
@@ -41,15 +44,20 @@ module RailsMaskedReplica
       end
       table.columns.each do |column|
         parsed = Tags.parse(column.comment, prefix: @prefix)
-        next if Plan.column_tag(parsed, column, prefix: @prefix).valid?
+        next if settled?(Plan.column_tag(parsed, column, prefix: @prefix), column)
 
-        tag = column.primary_key ? "public" : "exclude"
+        tag = column.primary_key? ? "public" : "exclude"
         lines << "change_column_comment #{symbol(table.name)}, #{symbol(column.name)}, " \
                  "from: #{column.comment.inspect}, to: #{with_tag(parsed.description, tag).inspect}"
       end
       return nil if lines.empty?
 
       "# #{table.name}\n#{lines.join("\n")}\n"
+    end
+
+    # A valid tag needs no line, except on a primary key column, which a synced table needs public.
+    def settled?(column_tag, column)
+      column_tag.valid? && (!column.primary_key? || column_tag.mode == :public)
     end
 
     def with_tag(description, name)

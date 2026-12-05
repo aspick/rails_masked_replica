@@ -110,7 +110,8 @@ module RailsMaskedReplica
 
     def select_sql(table)
       expressions = table.columns.map { |column| select_expression(column) }
-      "SELECT #{expressions.join(", ")} FROM #{Identifiers.qualified(@source_schema, table.name)}"
+      only = table.partitioned ? "" : "ONLY "
+      "SELECT #{expressions.join(", ")} FROM #{only}#{Identifiers.qualified(@source_schema, table.name)}"
     end
 
     # [<prefix>:keys(a,b)] keeps only the listed top-level keys of a JSON object. Values that are

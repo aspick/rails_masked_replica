@@ -141,6 +141,34 @@ RSpec.describe RailsMaskedReplica::Plan, :db do
     expect(problem_codes).to eq([["_sync_status", nil, :reserved_name, true]])
   end
 
+  it "keeps out a table named like the working table or primary key of another synced table" do
+    # The primary key of orders is named orders_key on the source, so a table orders_pkey can exist there.
+    %w[orders orders_new orders_pkey].each do |name|
+      source.exec(<<~SQL)
+        CREATE TABLE #{name} (id bigint, CONSTRAINT #{name}_key PRIMARY KEY (id));
+        COMMENT ON TABLE #{name} IS '[replica:sync]';
+        COMMENT ON COLUMN #{name}.id IS '[replica:public]';
+      SQL
+    end
+
+    expect(plan.tables.map(&:name)).to eq(["orders"])
+    expect(problem_codes).to contain_exactly(
+      ["orders_new", nil, :name_conflict, true],
+      ["orders_pkey", nil, :name_conflict, true]
+    )
+  end
+
+  it "keeps the column order of a composite primary key" do
+    source.exec(<<~SQL)
+      CREATE TABLE memberships (id bigint, tenant_id bigint, PRIMARY KEY (tenant_id, id));
+      COMMENT ON TABLE memberships IS '[replica:sync]';
+      COMMENT ON COLUMN memberships.id IS '[replica:public]';
+      COMMENT ON COLUMN memberships.tenant_id IS '[replica:public]';
+    SQL
+
+    expect(only(plan.tables).primary_key).to eq(%w[tenant_id id])
+  end
+
   it "uses the configured prefix" do
     RailsMaskedReplica.config.tag_prefix = "analytics"
     source.exec(<<~SQL)

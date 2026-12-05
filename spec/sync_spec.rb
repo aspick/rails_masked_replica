@@ -327,6 +327,89 @@ RSpec.describe "RailsMaskedReplica.sync", :db do
     expect(target_table?("accounts")).to be(false)
   end
 
+  it "copies a parent table without the rows of the tables that inherit from it" do
+    source.exec(<<~SQL)
+      CREATE TABLE events (id bigint PRIMARY KEY, kind text);
+      CREATE TABLE archived_events () INHERITS (events);
+      ALTER TABLE archived_events ADD PRIMARY KEY (id);
+      COMMENT ON TABLE events IS '[replica:sync]';
+      COMMENT ON TABLE archived_events IS '[replica:sync]';
+      COMMENT ON COLUMN events.id IS '[replica:public]';
+      COMMENT ON COLUMN events.kind IS '[replica:public]';
+      COMMENT ON COLUMN archived_events.id IS '[replica:public]';
+      COMMENT ON COLUMN archived_events.kind IS '[replica:public]';
+      INSERT INTO events VALUES (1, 'live');
+      INSERT INTO archived_events VALUES (1, 'old');
+    SQL
+
+    expect(sync).to be_success
+    expect(target_rows("SELECT kind FROM events")).to eq([{ "kind" => "live" }])
+    expect(target_rows("SELECT kind FROM archived_events")).to eq([{ "kind" => "old" }])
+  end
+
+  it "copies a partitioned table through its parent" do
+    source.exec(<<~SQL)
+      CREATE TABLE readings (id bigint, taken_on date, PRIMARY KEY (id, taken_on)) PARTITION BY RANGE (taken_on);
+      CREATE TABLE readings_2026 PARTITION OF readings FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+      COMMENT ON TABLE readings IS '[replica:sync]';
+      COMMENT ON COLUMN readings.id IS '[replica:public]';
+      COMMENT ON COLUMN readings.taken_on IS '[replica:public]';
+      INSERT INTO readings VALUES (1, '2026-03-01'), (2, '2026-04-01');
+    SQL
+
+    expect(sync).to be_success
+    expect(target.exec("SELECT count(*) FROM readings").getvalue(0, 0)).to eq("2")
+    expect(target_table?("readings_2026")).to be(false)
+  end
+
+  it "keeps money and xml values whatever the servers' defaults" do
+    source.exec(<<~SQL)
+      CREATE TABLE payments (id bigint PRIMARY KEY, amount money, receipt xml);
+      COMMENT ON TABLE payments IS '[replica:sync]';
+      COMMENT ON COLUMN payments.id IS '[replica:public]';
+      COMMENT ON COLUMN payments.amount IS '[replica:public]';
+      COMMENT ON COLUMN payments.receipt IS '[replica:public]';
+      SET lc_monetary = 'C';
+      INSERT INTO payments VALUES (1, 1234.56, XMLPARSE(CONTENT 'a <b>fragment</b>'));
+    SQL
+    database = target.exec("SELECT current_database()").getvalue(0, 0)
+    target.exec("ALTER DATABASE #{PG::Connection.quote_ident(database)} SET xmloption = document")
+
+    expect(sync).to be_success
+    source.exec("SET lc_monetary = 'C'")
+    target.exec("SET lc_monetary = 'C'; SET xmloption = content")
+    expect(target_rows("SELECT amount::numeric, receipt::text FROM payments"))
+      .to eq(source.exec("SELECT amount::numeric, receipt::text FROM payments").to_a)
+  ensure
+    target.exec("ALTER DATABASE #{PG::Connection.quote_ident(database)} RESET xmloption") if database
+  end
+
+  it "lifts the timeouts of the role for its own sessions" do
+    database = source.exec("SELECT current_database()").getvalue(0, 0)
+    source.exec("ALTER DATABASE #{PG::Connection.quote_ident(database)} SET statement_timeout = '5s'")
+
+    settings = RailsMaskedReplica::Connections.with_source(RailsMaskedReplica.config) do |connection|
+      connection.exec("SELECT current_setting('statement_timeout') AS s, " \
+                      "current_setting('idle_in_transaction_session_timeout') AS i").first
+    end
+
+    expect(settings).to eq("s" => "0", "i" => "0")
+  ensure
+    source.exec("ALTER DATABASE #{PG::Connection.quote_ident(database)} RESET statement_timeout") if database
+  end
+
+  it "records an unexpected error as a failed run" do
+    create_accounts
+    allow_any_instance_of(RailsMaskedReplica::TableCopier).to receive(:copy).and_raise(TypeError, "secret value")
+
+    report = sync
+
+    expect(report.error).to eq("unexpected error (TypeError)")
+    expect(target_rows("SELECT status, error FROM _sync_runs"))
+      .to eq([{ "status" => "failed", "error" => "unexpected error (TypeError)" }])
+    expect(log.string).not_to include("secret value")
+  end
+
   it "calls on_complete after every run" do
     create_accounts
     completed = []

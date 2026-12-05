@@ -30,7 +30,7 @@ module RailsMaskedReplica
       end
     end
 
-    Table = Struct.new(:name, :description, :columns, :primary_key, keyword_init: true)
+    Table = Struct.new(:name, :description, :columns, :primary_key, :partitioned, keyword_init: true)
 
     # blocking: the problem keeps the whole table out of the copy (otherwise only the column is left out).
     Problem = Struct.new(:table, :column, :code, :message, :blocking, keyword_init: true) do
@@ -122,6 +122,7 @@ module RailsMaskedReplica
       @tables = []
       @problems = []
       catalog_tables.each { |info| plan_table(info) }
+      reject_name_conflicts
     end
 
     def table_names
@@ -153,8 +154,26 @@ module RailsMaskedReplica
         name: info.name,
         description: parsed.description,
         columns: columns.reject { |column| column.mode == :exclude },
-        primary_key: info.primary_key
+        primary_key: info.primary_key,
+        partitioned: info.partitioned
       )
+    end
+
+    # The sync creates "<table>_new" and the primary keys "<table>_pkey" and "<table>_new_pkey" next to
+    # each synced table. A synced table with one of those names would be dropped or fail every run.
+    def reject_name_conflicts
+      derived = @tables.to_h do |table|
+        working = Identifiers.working_table(table.name)
+        [table.name, [working, Identifiers.primary_key(table.name), Identifiers.primary_key(working)]]
+      end
+      @tables.reject! do |table|
+        owner, = derived.find { |name, names| name != table.name && names.include?(table.name) }
+        next false unless owner
+
+        add_problem(table.name, nil, :name_conflict,
+                    "table name is used by the sync for the working table or primary key of #{owner}", blocking: true)
+        true
+      end
     end
 
     # Untagged columns are reported only in synced tables; broken tags are reported everywhere.

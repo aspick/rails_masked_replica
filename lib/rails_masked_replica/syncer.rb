@@ -18,9 +18,7 @@ module RailsMaskedReplica
       report.fail!(DatabaseError.from(e, phase: "sync").message)
       report
     rescue StandardError => e
-      # Messages of unexpected errors may quote data; the class and the backtrace locate the bug.
-      logger&.error("unexpected #{e.class} at #{Array(e.backtrace).first(5).join(" < ")}")
-      report.fail!("unexpected error (#{e.class})")
+      unexpected(report, e)
       report
     ensure
       finish(report)
@@ -55,9 +53,17 @@ module RailsMaskedReplica
         report.fail!(e.message)
       rescue PG::Error => e
         report.fail!(DatabaseError.from(e, phase: "sync").message)
+      rescue StandardError => e
+        unexpected(report, e)
       ensure
         record_run(status, run_id, report)
       end
+    end
+
+    # Messages of unexpected errors may quote data; the class and the backtrace locate the bug.
+    def unexpected(report, error)
+      logger&.error("unexpected #{error.class} at #{Array(error.backtrace).first(5).join(" < ")}")
+      report.fail!("unexpected error (#{error.class})")
     end
 
     def copy_all(source, target, status, report)

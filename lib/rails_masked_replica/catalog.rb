@@ -3,10 +3,12 @@
 module RailsMaskedReplica
   # Reads tables, columns, types, primary keys and comments of one schema from pg_catalog.
   class Catalog
-    TableInfo = Struct.new(:name, :comment, :columns, :primary_key, keyword_init: true)
+    # partitioned: a partitioned table (read with its partitions); other tables are read without
+    # the rows of tables that inherit from them.
+    TableInfo = Struct.new(:name, :comment, :columns, :primary_key, :partitioned, keyword_init: true)
 
     ColumnInfo = Struct.new(
-      :name, :comment, :type_sql, :type_name, :type_schema, :element_type_schema, :primary_key,
+      :name, :comment, :type_sql, :type_name, :type_schema, :element_type_schema, :key_position,
       keyword_init: true
     ) do
       # Types from pg_catalog can be recreated anywhere. Extension types (ltree, citext),
@@ -21,10 +23,15 @@ module RailsMaskedReplica
       def json?
         type_schema == "pg_catalog" && %w[json jsonb].include?(type_name)
       end
+
+      def primary_key?
+        !key_position.nil?
+      end
     end
 
     QUERY = <<~SQL
       SELECT c.relname AS table_name,
+             c.relkind = 'p' AS partitioned,
              obj_description(c.oid, 'pg_class') AS table_comment,
              a.attname AS column_name,
              col_description(c.oid, a.attnum) AS column_comment,
@@ -32,7 +39,7 @@ module RailsMaskedReplica
              t.typname AS type_name,
              tn.nspname AS type_schema,
              etn.nspname AS element_type_schema,
-             COALESCE(a.attnum = ANY (pk.conkey), false) AS primary_key
+             array_position(pk.conkey, a.attnum) AS key_position
       FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -60,7 +67,8 @@ module RailsMaskedReplica
           name: name,
           comment: table_rows.first["table_comment"],
           columns: columns,
-          primary_key: columns.select(&:primary_key).map(&:name)
+          primary_key: columns.select(&:primary_key?).sort_by(&:key_position).map(&:name),
+          partitioned: table_rows.first["partitioned"] == "t"
         )
       end
     end
@@ -75,7 +83,7 @@ module RailsMaskedReplica
         type_name: row["type_name"],
         type_schema: row["type_schema"],
         element_type_schema: row["element_type_schema"],
-        primary_key: row["primary_key"] == "t"
+        key_position: row["key_position"]&.to_i
       )
     end
   end

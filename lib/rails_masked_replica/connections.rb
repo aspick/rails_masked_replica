@@ -8,8 +8,10 @@ module RailsMaskedReplica
   module Connections
     APPLICATION_NAME = "rails_masked_replica"
 
-    # Values travel as text from one server to the other: pin every setting that changes the text form
-    # (and keep the NOTICEs of IF EXISTS / IF NOT EXISTS out of the output).
+    # Values travel as text from one server to the other: pin every setting that changes the text form.
+    # lc_monetary must match on both sides, because money is stored in units of the locale's fraction.
+    # A run keeps statements and a transaction open for minutes: lift timeouts set for the role.
+    # client_min_messages keeps the NOTICEs of IF EXISTS / IF NOT EXISTS out of the output.
     SESSION_SETTINGS = <<~SQL
       SET client_min_messages = warning;
       SET TimeZone = 'UTC';
@@ -17,6 +19,10 @@ module RailsMaskedReplica
       SET IntervalStyle = 'postgres';
       SET extra_float_digits = 3;
       SET bytea_output = 'hex';
+      SET lc_monetary = 'C';
+      SET xmloption = content;
+      SET statement_timeout = 0;
+      SET idle_in_transaction_session_timeout = 0;
     SQL
 
     module_function

@@ -37,6 +37,23 @@ RSpec.describe "RailsMaskedReplica.draft", :db do
     expect(draft).not_to include("# done", "# skipped")
   end
 
+  it "tags a primary key public even when it has another valid tag" do
+    source.exec(<<~SQL)
+      CREATE TABLE notes (id bigint PRIMARY KEY);
+      COMMENT ON TABLE notes IS '[replica:sync]';
+      COMMENT ON COLUMN notes.id IS 'Id [replica:exclude]';
+    SQL
+
+    expect(RailsMaskedReplica.draft(source))
+      .to include('change_column_comment :notes, :id, from: "Id [replica:exclude]", to: "Id [replica:public]"')
+  end
+
+  it "names the tables asked for that do not exist" do
+    source.exec("CREATE TABLE users (id bigint PRIMARY KEY)")
+
+    expect(RailsMaskedReplica.draft(source, tables: %w[user users])).to eq("# No such table: user\n")
+  end
+
   it "says so when there is nothing to tag" do
     expect(RailsMaskedReplica.draft(source)).to eq("# Every table and column already has a valid [replica:...] tag.\n")
   end
