@@ -50,7 +50,7 @@ RSpec.describe RailsMaskedReplica::Tasks, :db do
 
   it "draft prints migration lines" do
     expect(described_class.draft(tables: ["notes"], out: out)).to eq(0)
-    expect(out.string).to include('change_column_comment :notes, :body, from: nil, to: "[replica:exclude]"')
+    expect(out.string).to include("change_column_comment :notes, :body, from: nil, to: replica_tag(:exclude)")
   end
 
   it "splits list arguments" do

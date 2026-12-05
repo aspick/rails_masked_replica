@@ -6,3 +6,5 @@
   whole-table copies streamed with COPY and swapped by rename, HMAC-SHA256 for hashed columns,
   `_sync_status` and `_sync_runs` on the target, `lint`, `plan`, `draft` and `freshness`, rake tasks
   and a Railtie.
+- `replica_tag(:public)` in migrations (and `RailsMaskedReplica.tag` elsewhere) writes tags with the
+  configured prefix and checks them; `draft` writes its lines with it.

@@ -17,6 +17,7 @@ require_relative "rails_masked_replica/table_copier"
 require_relative "rails_masked_replica/syncer"
 require_relative "rails_masked_replica/freshness"
 require_relative "rails_masked_replica/draft"
+require_relative "rails_masked_replica/migration_helpers"
 
 # Copies a PostgreSQL database into another one, masked column by column with tags in the column comments.
 module RailsMaskedReplica
@@ -31,6 +32,14 @@ module RailsMaskedReplica
 
     def reset_config!
       @config = Configuration.new
+    end
+
+    # A tag with the configured prefix, for comments: tag(:public) is "[replica:public]" and
+    # tag(:keys, :a, :b) is "[replica:keys(a,b)]". Raises ArgumentError for a tag the sync would not read
+    # as given (an unknown name, keys on another tag, an empty key or one with a comma or brackets).
+    # In migrations, the Railtie makes this replica_tag(...).
+    def tag(name, *keys)
+      Plan.build_tag(name, keys, prefix: config.tag_prefix)
     end
 
     # Copies every tagged table from the source to the target. Returns a Report (never raises for a failed run).
