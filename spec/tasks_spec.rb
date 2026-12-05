@@ -67,4 +67,14 @@ RSpec.describe RailsMaskedReplica::Tasks, :db do
                              "rails_masked_replica:freshness", "rails_masked_replica:draft")
     expect(app["rails_masked_replica:sync"].prerequisites).to be_empty
   end
+
+  it "lets the tasks after a successful one run, and exits with the status of a failed one" do
+    app = Rake::Application.new
+    Rake.with_application(app) { load File.expand_path("../lib/tasks/rails_masked_replica.rake", __dir__) }
+
+    expect { app["rails_masked_replica:plan"].invoke }.to output(/1 table\(s\) synced/).to_stdout
+    expect { app["rails_masked_replica:lint"].invoke }
+      .to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+      .and output(/notes.body/).to_stdout
+  end
 end
