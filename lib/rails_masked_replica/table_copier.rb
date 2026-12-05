@@ -147,22 +147,36 @@ module RailsMaskedReplica
       statements.join(";\n")
     end
 
-    # Grants on the previous copy ($1), to the whole table or to columns that are still copied ($3), written
-    # for the working table ($2). The owner's own privileges are left out: the new table has the same owner.
+    # Statements that give the working table ($2) the grants of the previous copy ($1): the grants on
+    # the table and on the columns that are still copied ($3). When there is a previous copy, the default
+    # privileges the working table was created with are revoked first, so that a REVOKE made on a copy
+    # stays. The owner's own privileges are left alone (the sync role owns the working table).
     GRANTS_SQL = <<~SQL
-      SELECT format('GRANT %s%s ON TABLE %s TO %s%s', a.privilege_type,
-                    CASE WHEN s.column_name IS NULL THEN '' ELSE format(' (%I)', s.column_name) END, $2::text,
-                    CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,
-                    CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
-      FROM (
-        SELECT NULL::name AS column_name, c.relowner AS owner, c.relacl AS acl
-        FROM pg_class c WHERE c.oid = to_regclass($1::text)
+      WITH working AS (
+        SELECT relacl, relowner FROM pg_class WHERE oid = to_regclass($2::text)
+      ), previous AS (
+        SELECT oid, relacl FROM pg_class WHERE oid = to_regclass($1::text)
+      ), acls AS (
+        SELECT false AS granting, NULL::name AS column_name, w.relacl AS acl
+        FROM working w WHERE EXISTS (SELECT FROM previous)
         UNION ALL
-        SELECT att.attname, c.relowner, att.attacl
-        FROM pg_class c JOIN pg_attribute att ON att.attrelid = c.oid
-        WHERE c.oid = to_regclass($1::text) AND att.attname = ANY ($3::text[])
-      ) s, aclexplode(s.acl) a
-      WHERE a.grantee <> s.owner
+        SELECT true, NULL, p.relacl FROM previous p
+        UNION ALL
+        SELECT true, att.attname, att.attacl
+        FROM previous p JOIN pg_attribute att ON att.attrelid = p.oid
+        WHERE att.attname = ANY ($3::text[])
+      )
+      SELECT DISTINCT s.granting,
+        CASE WHEN s.granting
+          THEN format('GRANT %s%s ON TABLE %s TO %s%s', a.privilege_type,
+                      CASE WHEN s.column_name IS NULL THEN '' ELSE format(' (%I)', s.column_name) END, $2::text,
+                      g.name, CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+          ELSE format('REVOKE ALL ON TABLE %s FROM %s', $2::text, g.name)
+        END AS statement
+      FROM acls s, aclexplode(s.acl) a, working w,
+        LATERAL (SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS name) g
+      WHERE a.grantee <> w.relowner
+      ORDER BY s.granting
     SQL
     private_constant :GRANTS_SQL
 
@@ -173,7 +187,7 @@ module RailsMaskedReplica
       columns = PG::TextEncoder::Array.new.encode(table.columns.map(&:name))
       @schema.replacing do |connection|
         grants = connection.exec_params(GRANTS_SQL, [@schema.name(table.name), @schema.name(working), columns])
-        connection.exec([*grants.column_values(0), <<~SQL].join(";\n"))
+        connection.exec([*grants.column_values(1), <<~SQL].join(";\n"))
           DROP TABLE IF EXISTS #{@schema.name(table.name)};
           ALTER TABLE #{@schema.name(working)} RENAME TO #{Identifiers.quote(table.name)};
           ALTER TABLE #{@schema.name(table.name)} RENAME CONSTRAINT #{old_key} TO #{new_key};

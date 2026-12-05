@@ -8,4 +8,4 @@
   and a Railtie.
 - `replica_tag(:public)` in migrations (and `RailsMaskedReplica.tag` elsewhere) writes tags with the
   configured prefix and checks them; `draft` writes its lines with it.
-- Grants on the previous copy of a table (table and column grants) carry over to the new copy.
+- A new copy of a table gets the grants of the previous copy (table and column grants, revokes kept).

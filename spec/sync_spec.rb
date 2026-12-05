@@ -410,25 +410,41 @@ RSpec.describe "RailsMaskedReplica.sync", :db do
     expect(log.string).not_to include("secret value")
   end
 
+  # pg_monitor is a role every server has; the grants go away with the tables.
+  def privileges(*checks)
+    target.exec(checks.map { |check| "SELECT #{check}" }.join(" UNION ALL ")).column_values(0)
+  end
+
   it "keeps the grants on a copy when it is replaced" do
     create_accounts
     expect(sync).to be_success
-    # pg_monitor is a role every server has; the grants go away with the tables.
     target.exec(<<~SQL)
       GRANT SELECT ON accounts TO pg_monitor WITH GRANT OPTION;
-      GRANT UPDATE (plan) ON accounts TO pg_monitor;
-      GRANT UPDATE (path) ON accounts TO PUBLIC;
+      GRANT UPDATE (plan) ON accounts TO PUBLIC;
+      GRANT UPDATE (path) ON accounts TO pg_monitor;
     SQL
     source.exec("COMMENT ON COLUMN accounts.path IS '[replica:exclude]'")
 
     expect(sync).to be_success
-    privileges = target.exec(<<~SQL).first
-      SELECT has_table_privilege('pg_monitor', 'accounts', 'SELECT WITH GRANT OPTION') AS table_select,
-             has_column_privilege('pg_monitor', 'accounts', 'plan', 'UPDATE') AS column_update,
-             has_column_privilege('pg_monitor', 'accounts', 'email', 'UPDATE') AS other_column_update
-    SQL
-    expect(privileges).to eq("table_select" => "t", "column_update" => "t", "other_column_update" => "f")
+    expect(privileges("has_table_privilege('pg_monitor', 'accounts', 'SELECT WITH GRANT OPTION')",
+                      "has_column_privilege('public', 'accounts', 'plan', 'UPDATE')",
+                      "has_table_privilege('public', 'accounts', 'UPDATE')",
+                      "has_column_privilege('pg_monitor', 'accounts', 'created_at', 'UPDATE')"))
+      .to eq(%w[t t f f])
     expect(target_columns("accounts")).not_to include("path")
+  end
+
+  it "keeps a revoke on a copy instead of the default privileges" do
+    target.exec("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO pg_monitor")
+    create_accounts
+    expect(sync).to be_success
+    expect(privileges("has_table_privilege('pg_monitor', 'accounts', 'SELECT')")).to eq(%w[t])
+    target.exec("REVOKE SELECT ON accounts FROM pg_monitor")
+
+    expect(sync).to be_success
+    expect(privileges("has_table_privilege('pg_monitor', 'accounts', 'SELECT')")).to eq(%w[f])
+  ensure
+    target.exec("ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT ON TABLES FROM pg_monitor")
   end
 
   it "calls on_complete after every run" do
