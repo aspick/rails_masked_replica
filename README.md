@@ -209,6 +209,8 @@ when nothing was synced yet, or when the target cannot be read. There is also
 
 - One table per synced table, with the copied columns, the primary key, the descriptions as comments
   and fresh statistics (`ANALYZE`). Other indexes, constraints and defaults are not copied.
+- Grants on a synced table (`GRANT SELECT ON ... TO analyst`, also on columns that are still copied)
+  carry over to each new copy. Default privileges of the role that runs the sync apply as well.
 - Column types from `pg_catalog` are kept. Extension types (such as `ltree` or `citext`), enums,
   domains, composite types and `reg*` types become `text`, so the target needs no extensions.
   Hashed columns are `text`; `keys` columns are `jsonb`.

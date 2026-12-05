@@ -410,6 +410,31 @@ RSpec.describe "RailsMaskedReplica.sync", :db do
     expect(log.string).not_to include("secret value")
   end
 
+  it "keeps the grants on a copy when it is replaced" do
+    reader = "rmr_reader_#{SecureRandom.hex(4)}"
+    create_accounts
+    expect(sync).to be_success
+    target.exec(<<~SQL)
+      CREATE ROLE #{reader};
+      GRANT SELECT ON accounts TO #{reader} WITH GRANT OPTION;
+      GRANT UPDATE (plan) ON accounts TO #{reader};
+      GRANT UPDATE (path) ON accounts TO PUBLIC;
+    SQL
+    source.exec("COMMENT ON COLUMN accounts.path IS '[replica:exclude]'")
+
+    expect(sync).to be_success
+    privileges = target.exec(<<~SQL).first
+      SELECT has_table_privilege('#{reader}', 'accounts', 'SELECT WITH GRANT OPTION') AS table_select,
+             has_column_privilege('#{reader}', 'accounts', 'plan', 'UPDATE') AS column_update,
+             has_column_privilege('#{reader}', 'accounts', 'email', 'UPDATE') AS other_column_update
+    SQL
+    expect(privileges).to eq("table_select" => "t", "column_update" => "t", "other_column_update" => "f")
+    expect(target_columns("accounts")).not_to include("path")
+  ensure
+    role_exists = target.exec_params("SELECT 1 FROM pg_roles WHERE rolname = $1", [reader]).ntuples.positive?
+    target.exec("DROP OWNED BY #{reader}; DROP ROLE #{reader}") if role_exists
+  end
+
   it "calls on_complete after every run" do
     create_accounts
     completed = []
