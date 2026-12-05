@@ -63,8 +63,18 @@ module RailsMaskedReplica
       present(target_url) || present(ENV.fetch(TARGET_URL_ENV, nil))
     end
 
-    def resolved_hmac_key
-      present(hmac_key) || present(ENV.fetch(HMAC_KEY_ENV, nil))
+    # The HMAC key for hashed columns. Raises ConfigurationError when it is missing or too short.
+    def verified_hmac_key
+      key = present(hmac_key) || present(ENV.fetch(HMAC_KEY_ENV, nil))
+      return key if key && key.bytesize >= MIN_HMAC_KEY_BYTES
+
+      raise ConfigurationError,
+            "columns tagged hash need an HMAC key of at least #{MIN_HMAC_KEY_BYTES} bytes (#{HMAC_KEY_ENV})"
+    end
+
+    # Names a synced table cannot have, because the sync keeps its own records under them.
+    def bookkeeping_tables
+      [status_table, runs_table]
     end
 
     def advisory_lock_key

@@ -24,16 +24,14 @@ module RailsMaskedReplica
     def connect(params, role:)
       raise ConfigurationError, "the #{role} database is not configured" if params.nil?
 
-      connection =
-        if params.is_a?(Hash)
-          PG.connect(params.merge(application_name: "#{APPLICATION_NAME}:#{role}", connect_timeout: 10))
-        else
-          PG.connect(params.to_s, application_name: "#{APPLICATION_NAME}:#{role}", connect_timeout: 10)
-        end
+      options = { application_name: "#{APPLICATION_NAME}:#{role}", connect_timeout: 10 }
+      connection = params.is_a?(Hash) ? PG.connect(params.merge(options)) : PG.connect(params.to_s, **options)
       connection.set_client_encoding("UTF8")
       connection.exec(SESSION_SETTINGS)
+      connection.exec("SET default_transaction_read_only = on") if role == "source"
       connection
     rescue PG::Error => e
+      connection&.close
       # The message of a connection error names the host and the user: keep only the class.
       raise ConfigurationError, "could not connect to the #{role} database (#{e.class.name})", cause: nil
     end
@@ -46,6 +44,18 @@ module RailsMaskedReplica
       with_connection(config.target_params, role: "target", &)
     end
 
+    # Connects to both databases and refuses to go on when they are the same database.
+    def with_source_and_target(config)
+      source_params = config.source_params
+      target_params = config.target_params
+      with_connection(target_params, role: "target") do |target|
+        with_connection(source_params, role: "source") do |source|
+          ensure_different_databases!(source, target, same_params: source_params == target_params)
+          yield source, target
+        end
+      end
+    end
+
     def with_connection(params, role:)
       connection = connect(params, role: role)
       yield connection
@@ -53,17 +63,19 @@ module RailsMaskedReplica
       connection&.close
     end
 
-    # Refuses to sync into the source database. Compares the configured values first, then looks
-    # for the source session (marked with a random application_name) from the target session.
-    def ensure_different_databases!(source, target, source_params:, target_params:)
-      raise ConfigurationError, "the source and the target are the same database" if source_params == target_params
+    # Compares the configured values first, then looks for the source session (marked with a random
+    # application_name) from the target session.
+    def ensure_different_databases!(source, target, same_params:)
+      raise ConfigurationError, "the source and the target are the same database" if same_params
 
       marker = "#{APPLICATION_NAME}:source:#{SecureRandom.hex(8)}"
-      source.exec_params("SELECT set_config('application_name', $1, false)", [marker])
-      found = target.exec_params(
-        "SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND application_name = $2 AND datname = current_database()",
-        [source.backend_pid, marker]
-      ).ntuples.positive?
+      found = DatabaseError.guard(phase: "database check") do
+        source.exec_params("SELECT set_config('application_name', $1, false)", [marker])
+        target.exec_params(
+          "SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND application_name = $2 AND datname = current_database()",
+          [source.backend_pid, marker]
+        ).ntuples.positive?
+      end
       raise ConfigurationError, "the source and the target are the same database" if found
     end
 

@@ -11,8 +11,8 @@ module RailsMaskedReplica
 
     # status: :running, :succeeded, :failed or :skipped (another run holds the lock).
     # data_as_of: the time of the source snapshot, as PostgreSQL text in UTC ("2026-01-02 03:04:05.678901+00").
-    attr_accessor :status, :error, :data_as_of, :started_at, :finished_at
-    attr_reader :tables, :dropped_tables, :problems
+    attr_reader :status, :error, :started_at, :finished_at, :tables, :dropped_tables, :problems
+    attr_accessor :data_as_of
 
     def initialize
       @status = :running
@@ -20,10 +20,6 @@ module RailsMaskedReplica
       @dropped_tables = []
       @problems = []
       @started_at = Time.now
-    end
-
-    def add_problems(problems)
-      @problems.concat(problems)
     end
 
     def synced_tables
@@ -39,9 +35,10 @@ module RailsMaskedReplica
       problems.select(&:blocking)
     end
 
+    # A run fails when a table could not be copied or a tagged table could not be synced at all.
     def finish!
       @finished_at = Time.now
-      @status = failed? ? :failed : :succeeded
+      @status = failed_tables.empty? && blocking_problems.empty? ? :succeeded : :failed
     end
 
     def fail!(error)
@@ -56,7 +53,7 @@ module RailsMaskedReplica
     end
 
     def failed?
-      !error.nil? || !failed_tables.empty? || !blocking_problems.empty?
+      status == :failed
     end
 
     def success?

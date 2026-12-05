@@ -11,6 +11,7 @@ require_relative "rails_masked_replica/catalog"
 require_relative "rails_masked_replica/plan"
 require_relative "rails_masked_replica/connections"
 require_relative "rails_masked_replica/report"
+require_relative "rails_masked_replica/target_schema"
 require_relative "rails_masked_replica/status_store"
 require_relative "rails_masked_replica/table_copier"
 require_relative "rails_masked_replica/syncer"
@@ -39,8 +40,7 @@ module RailsMaskedReplica
 
     # What would be copied, read from the comments of the database behind connection (a PG::Connection).
     def plan(connection)
-      Plan.build(Catalog.new(connection, schema: config.source_schema).tables,
-                 prefix: config.tag_prefix, reserved_names: [config.status_table, config.runs_table])
+      Plan.read(connection, config)
     end
 
     # Tag problems: untagged columns of synced tables, unknown or malformed tags, primary keys that are not public.

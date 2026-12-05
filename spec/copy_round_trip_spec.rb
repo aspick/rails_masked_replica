@@ -33,7 +33,6 @@ RSpec.describe "COPY text decoding and encoding", :db do
   end
 
   def copy_out(connection)
-    connection.exec(RailsMaskedReplica::Connections::SESSION_SETTINGS)
     lines = []
     connection.copy_data("COPY samples TO STDOUT") do
       while (line = connection.get_copy_data)

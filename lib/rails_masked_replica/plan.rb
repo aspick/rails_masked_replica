@@ -6,10 +6,11 @@ module RailsMaskedReplica
   # Everything is fail-closed: a table is copied only with exactly one [<prefix>:sync] tag, and a column
   # only with exactly one known column tag. Anything else is left out and reported as a Problem.
   class Plan
-    COLUMN_MODES = %w[public hash exclude keys].freeze
+    PLAIN_COLUMN_MODES = %w[public hash exclude].freeze
+    COLUMN_MODES = [*PLAIN_COLUMN_MODES, "keys"].freeze
     TABLE_TAG = "sync"
 
-    Column = Struct.new(:name, :mode, :keys, :target_type, :description, :primary_key, keyword_init: true) do
+    Column = Struct.new(:name, :mode, :keys, :target_type, :description, keyword_init: true) do
       def hashed?
         mode == :hash
       end
@@ -46,14 +47,20 @@ module RailsMaskedReplica
     end
 
     class << self
-      def build(catalog_tables, prefix:, reserved_names: [])
-        new(prefix: prefix, reserved_names: reserved_names).tap { |plan| plan.send(:build, catalog_tables) }
+      # The plan for the database behind connection. The sync and lint both read it this way.
+      def read(connection, config)
+        new(Catalog.new(connection, schema: config.source_schema).tables,
+            prefix: config.tag_prefix, reserved_names: config.bookkeeping_tables)
       end
 
-      # Problems of a table comment as [code, message] pairs. A table is synced when the comment has
-      # tags and there is no problem.
+      # A table is synced when its comment has tags and none of them is a problem.
+      def table_synced?(parsed, prefix:)
+        parsed.tagged? && table_tag_problems(parsed, prefix: prefix).empty?
+      end
+
+      # Problems of a table comment as [code, message] pairs.
       def table_tag_problems(parsed, prefix:)
-        return [[:malformed_tag, "table comment has a malformed [#{prefix}:...] tag"]] if parsed.malformed?
+        return [[:malformed_tag, "table comment has a malformed #{Tags.hint(prefix)} tag"]] if parsed.malformed?
 
         problems = parsed.tags.reject { |tag| tag.name == TABLE_TAG }.map do |tag|
           [COLUMN_MODES.include?(tag.name) ? :column_tag_on_table : :unknown_tag,
@@ -62,7 +69,7 @@ module RailsMaskedReplica
         end
         syncs = parsed.tags.select { |tag| tag.name == TABLE_TAG }
         if syncs.size > 1
-          problems << [:multiple_tags, "table comment has more than one [#{prefix}:...] tag"]
+          problems << [:multiple_tags, "table comment has more than one #{Tags.hint(prefix)} tag"]
         elsif syncs.any?(&:args)
           problems << [:invalid_arguments, "#{Tags.format(prefix, TABLE_TAG)} takes no arguments"]
         end
@@ -70,13 +77,13 @@ module RailsMaskedReplica
       end
 
       def column_tag(parsed, column, prefix:)
-        return problem_tag(:malformed_tag, "comment has a malformed [#{prefix}:...] tag") if parsed.malformed?
-        return problem_tag(:untagged, "has no [#{prefix}:...] tag") if parsed.tags.empty?
-        return problem_tag(:multiple_tags, "has more than one [#{prefix}:...] tag") if parsed.tags.size > 1
+        return problem_tag(:malformed_tag, "comment has a malformed #{Tags.hint(prefix)} tag") if parsed.malformed?
+        return problem_tag(:untagged, "has no #{Tags.hint(prefix)} tag") if parsed.tags.empty?
+        return problem_tag(:multiple_tags, "has more than one #{Tags.hint(prefix)} tag") if parsed.tags.size > 1
 
         tag = parsed.tags.first
         case tag.name
-        when "public", "hash", "exclude"
+        when *PLAIN_COLUMN_MODES
           return ColumnTag.new(mode: tag.name.to_sym) unless tag.args
 
           problem_tag(:invalid_arguments, "#{Tags.format(prefix, tag.name)} takes no arguments")
@@ -109,11 +116,12 @@ module RailsMaskedReplica
 
     attr_reader :tables, :problems
 
-    def initialize(prefix:, reserved_names: [])
+    def initialize(catalog_tables, prefix:, reserved_names: [])
       @prefix = prefix
       @reserved_names = reserved_names
       @tables = []
       @problems = []
+      catalog_tables.each { |info| plan_table(info) }
     end
 
     def table_names
@@ -126,15 +134,12 @@ module RailsMaskedReplica
 
     private
 
-    def build(catalog_tables)
-      catalog_tables.each { |info| plan_table(info) }
-    end
-
     def plan_table(info)
       parsed = Tags.parse(info.comment, prefix: @prefix)
-      table_problems = parsed.tagged? ? self.class.table_tag_problems(parsed, prefix: @prefix) : []
-      table_problems.each { |code, message| add_problem(info.name, nil, code, message, blocking: true) }
-      synced = parsed.tagged? && table_problems.empty?
+      self.class.table_tag_problems(parsed, prefix: @prefix).each do |code, message|
+        add_problem(info.name, nil, code, message, blocking: true)
+      end
+      synced = self.class.table_synced?(parsed, prefix: @prefix)
 
       columns = info.columns.filter_map { |column| plan_column(info, column, synced: synced) }
       return unless synced && primary_key_usable?(info, columns)
@@ -166,8 +171,7 @@ module RailsMaskedReplica
         mode: tag.mode,
         keys: tag.keys,
         target_type: target_type(column, tag.mode),
-        description: parsed.description,
-        primary_key: column.primary_key
+        description: parsed.description
       )
     end
 

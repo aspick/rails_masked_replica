@@ -8,7 +8,7 @@ module RailsMaskedReplica
     def sync(out: $stdout)
       report = RailsMaskedReplica.sync
       out.puts(report.summary)
-      report.status == :failed ? 1 : 0
+      report.failed? ? 1 : 0
     end
 
     def lint(out: $stdout)
@@ -47,13 +47,10 @@ module RailsMaskedReplica
       0
     end
 
-    # In a Rails app without an explicit source_url, the Active Record connection (the test database in CI);
-    # otherwise the configured source.
-    def with_source_connection(&)
-      if RailsMaskedReplica.config.source_url.nil? && defined?(::ActiveRecord::Base)
-        ::ActiveRecord::Base.connection_pool.with_connection { |connection| yield connection.raw_connection }
-      else
-        Connections.with_source(RailsMaskedReplica.config, &)
+    # The source the sync reads (in a Rails app without DATABASE_URL, the Active Record database).
+    def with_source_connection
+      Connections.with_source(RailsMaskedReplica.config) do |connection|
+        DatabaseError.guard(phase: "reading the catalog") { yield connection }
       end
     end
 

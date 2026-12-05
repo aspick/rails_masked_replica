@@ -9,18 +9,22 @@ module RailsMaskedReplica
   class StatusStore
     RUN_HISTORY_DAYS = 30
 
-    Entry = Struct.new(:table_name, :state, :row_count, keyword_init: true)
+    Entry = Struct.new(:table_name, :row_count, keyword_init: true)
 
-    def initialize(connection, schema:, status_table:, runs_table:)
+    def initialize(connection, config)
       @connection = connection
-      @schema = schema
-      @status_table = Identifiers.qualified(schema, status_table)
-      @runs_table = Identifiers.qualified(schema, runs_table)
+      @schema = config.target_schema
+      @status_table = Identifiers.qualified(@schema, config.status_table)
+      @runs_table = Identifiers.qualified(@schema, config.runs_table)
     end
 
     def prepare!
-      @connection.exec("CREATE SCHEMA IF NOT EXISTS #{Identifiers.quote(@schema)}")
+      status_comment = "Written by rails_masked_replica: one row per replicated table. data_as_of is the time " \
+                       "of the source snapshot the table was copied from; state is synced, copying or failed " \
+                       "(a failed table keeps its previous copy)."
+      runs_comment = "Written by rails_masked_replica: one row per sync run (kept #{RUN_HISTORY_DAYS} days)."
       @connection.exec(<<~SQL)
+        CREATE SCHEMA IF NOT EXISTS #{Identifiers.quote(@schema)};
         CREATE TABLE IF NOT EXISTS #{@status_table} (
           table_name text PRIMARY KEY,
           state text NOT NULL,
@@ -31,9 +35,7 @@ module RailsMaskedReplica
           synced_at timestamptz,
           attempted_at timestamptz NOT NULL,
           error text
-        )
-      SQL
-      @connection.exec(<<~SQL)
+        );
         CREATE TABLE IF NOT EXISTS #{@runs_table} (
           id bigserial PRIMARY KEY,
           started_at timestamptz NOT NULL,
@@ -45,33 +47,29 @@ module RailsMaskedReplica
           tables_dropped integer,
           problems integer,
           error text
-        )
+        );
+        COMMENT ON TABLE #{@status_table} IS #{@connection.escape_literal(status_comment)};
+        COMMENT ON TABLE #{@runs_table} IS #{@connection.escape_literal(runs_comment)};
       SQL
-      comment_bookkeeping_tables
     end
 
     def entries
-      @connection.exec("SELECT table_name, state, row_count FROM #{@status_table} ORDER BY table_name").map do |row|
-        Entry.new(table_name: row["table_name"], state: row["state"], row_count: row["row_count"]&.to_i)
-      end
+      to_entries(@connection.exec("SELECT table_name, row_count FROM #{@status_table} ORDER BY table_name"))
     end
 
     def entry(table_name)
-      row = @connection.exec_params(
-        "SELECT table_name, state, row_count FROM #{@status_table} WHERE table_name = $1", [table_name]
-      ).first
-      row && Entry.new(table_name: row["table_name"], state: row["state"], row_count: row["row_count"]&.to_i)
+      to_entries(@connection.exec_params(
+                   "SELECT table_name, row_count FROM #{@status_table} WHERE table_name = $1", [table_name]
+                 )).first
     end
 
+    # Marks runs that never finished (a stopped dyno, a crash), forgets old runs and records this one.
     def start_run
-      @connection.exec(
-        "UPDATE #{@runs_table} SET status = 'interrupted', finished_at = now() WHERE status = 'running'"
-      )
-      @connection.exec_params(
-        "DELETE FROM #{@runs_table} WHERE started_at < now() - make_interval(days => $1)", [RUN_HISTORY_DAYS]
-      )
-      @connection.exec("INSERT INTO #{@runs_table} (started_at, status) VALUES (now(), 'running') RETURNING id")
-                 .getvalue(0, 0).to_i
+      @connection.exec(<<~SQL).getvalue(0, 0).to_i
+        UPDATE #{@runs_table} SET status = 'interrupted', finished_at = now() WHERE status = 'running';
+        DELETE FROM #{@runs_table} WHERE started_at < now() - interval '#{RUN_HISTORY_DAYS} days';
+        INSERT INTO #{@runs_table} (started_at, status) VALUES (now(), 'running') RETURNING id;
+      SQL
     end
 
     def finish_run(run_id, report)
@@ -102,6 +100,7 @@ module RailsMaskedReplica
       SQL
     end
 
+    # Does nothing for a table without a row (one the gem never started to copy).
     def table_failed(table_name, error)
       @connection.exec_params(
         "UPDATE #{@status_table} SET state = 'failed', error = $2 WHERE table_name = $1", [table_name, error]
@@ -112,15 +111,21 @@ module RailsMaskedReplica
       @connection.exec_params("DELETE FROM #{@status_table} WHERE table_name = $1", [table_name])
     end
 
+    # Whether each table's copy is older than max_age_seconds (or never finished), by table name.
+    # Reads only: before the first sync the status table does not exist and PG::UndefinedTable is raised.
+    def staleness(max_age_seconds)
+      rows = @connection.exec_params(<<~SQL, [max_age_seconds])
+        SELECT table_name, (data_as_of IS NULL OR data_as_of < now() - make_interval(secs => $1)) AS stale
+        FROM #{@status_table}
+        ORDER BY table_name
+      SQL
+      rows.to_h { |row| [row["table_name"], row["stale"] == "t"] }
+    end
+
     private
 
-    def comment_bookkeeping_tables
-      status = "Written by rails_masked_replica: one row per replicated table. data_as_of is the time of the " \
-               "source snapshot the table was copied from; state is synced, copying or failed " \
-               "(a failed table keeps its previous copy)."
-      runs = "Written by rails_masked_replica: one row per sync run (kept #{RUN_HISTORY_DAYS} days)."
-      @connection.exec("COMMENT ON TABLE #{@status_table} IS #{@connection.escape_literal(status)}")
-      @connection.exec("COMMENT ON TABLE #{@runs_table} IS #{@connection.escape_literal(runs)}")
+    def to_entries(result)
+      result.map { |row| Entry.new(table_name: row["table_name"], row_count: row["row_count"]&.to_i) }
     end
   end
 end

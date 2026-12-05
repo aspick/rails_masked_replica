@@ -24,27 +24,18 @@ module RailsMaskedReplica
     # max_age: seconds (an ActiveSupport::Duration works too).
     def check(config, max_age:)
       seconds = max_age.to_i
-      Connections.with_target(config) do |target|
-        rows = target.exec_params(<<~SQL, [seconds]).to_a
-          SELECT table_name
-          FROM #{Identifiers.qualified(config.target_schema, config.status_table)}
-          WHERE data_as_of IS NULL OR data_as_of < now() - make_interval(secs => $1)
-          UNION ALL
-          SELECT NULL WHERE NOT EXISTS (
-            SELECT 1 FROM #{Identifiers.qualified(config.target_schema, config.status_table)}
-          )
-          ORDER BY 1
-        SQL
-        if rows.any? { |row| row["table_name"].nil? }
-          Result.new(max_age: seconds, stale_tables: [], error: "no table has been synced yet")
-        else
-          Result.new(max_age: seconds, stale_tables: rows.map { |row| row["table_name"] })
-        end
+      staleness = Connections.with_target(config) do |target|
+        DatabaseError.guard(phase: "freshness check") { StatusStore.new(target, config).staleness(seconds) }
       end
+      return unknown(seconds, "no table has been synced yet") if staleness.empty?
+
+      Result.new(max_age: seconds, stale_tables: staleness.select { |_, stale| stale }.keys)
     rescue Error => e
-      Result.new(max_age: seconds, stale_tables: [], error: e.message)
-    rescue PG::Error => e
-      Result.new(max_age: seconds, stale_tables: [], error: DatabaseError.from(e, phase: "freshness check").message)
+      unknown(seconds, e.message)
+    end
+
+    def unknown(seconds, error)
+      Result.new(max_age: seconds, stale_tables: [], error: error)
     end
   end
 end
