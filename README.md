@@ -64,6 +64,24 @@ rake tasks.
   malformed rather than ignored. Tags with another prefix (`[other:...]`) are left alone.
 - The prefix is configurable (`config.tag_prefix = "analytics"` gives `[analytics:public]`).
 
+In migrations, write the tags with `replica_tag` (added to `ActiveRecord::Migration` by the Railtie),
+which uses the configured prefix and raises `ArgumentError` for an unknown tag or a key the parser could
+not read back:
+
+```ruby
+add_column :events, :memo, :text, comment: replica_tag(:exclude)
+change_column_comment :api_requests, :metadata, from: nil, to: replica_tag(:keys, :status, :duration_ms)
+
+create_table :surveys, comment: replica_tag(:sync) do |t|
+  t.text :answer, comment: "Free-form answer #{replica_tag(:public)}"
+end
+```
+
+Outside migrations, `RailsMaskedReplica.tag(:public)` returns the same string. `db/schema.rb` still
+holds the plain comments, since it is dumped from the database. A migration reads the prefix when it
+runs: rebuilding a database from old migrations after changing `tag_prefix` writes the new prefix,
+and removing the gem breaks those migrations (`db:schema:load` is not affected).
+
 ## Installation
 
 ```ruby
@@ -156,9 +174,18 @@ TABLES=users,orders bin/rails rails_masked_replica:draft
 
 prints `change_table_comment` and `change_column_comment` lines for every table and column without a
 valid tag: `sync` on tables, `public` on primary keys and `exclude` on everything else, keeping the
-existing descriptions. Paste them into a migration, delete the tables you do not want to copy, and
-change `exclude` to `public` or `hash` only where the data may leave. `schema_migrations` and
-`ar_internal_metadata` are skipped.
+existing descriptions:
+
+```ruby
+change_table_comment :orders, from: "Orders", to: "Orders #{replica_tag(:sync)}"
+change_column_comment :orders, :id, from: nil, to: replica_tag(:public)
+change_column_comment :orders, :buyer_email, from: nil, to: replica_tag(:exclude)
+```
+
+Paste them into a migration, delete the tables you do not want to copy, and change `exclude` to
+`public` or `hash` only where the data may leave. `from:` is the current comment, so the migration can
+be rolled back. `schema_migrations` and `ar_internal_metadata` are skipped. A name in `TABLES` that
+does not exist is reported instead of a draft.
 
 ## Watching for runs that stop
 

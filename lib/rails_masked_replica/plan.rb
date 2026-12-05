@@ -46,7 +46,36 @@ module RailsMaskedReplica
       end
     end
 
+    # A jsonb column, to check a tag that is not yet on a column.
+    ANY_COLUMN = Catalog::ColumnInfo.new(type_schema: "pg_catalog", type_name: "jsonb")
+    private_constant :ANY_COLUMN
+
     class << self
+      # The tag for name and keys (see RailsMaskedReplica.tag), checked by reading it back with the same
+      # rules the sync uses: it must be valid and give back exactly the name and keys it was built from.
+      def build_tag(name, keys, prefix:)
+        name = name.to_s
+        keys = keys.flatten.map(&:to_s)
+        args = keys unless keys.empty? && name != "keys"
+        tag = Tags.format(prefix, name, args)
+        parsed = Tags.parse(tag, prefix: prefix)
+        read_back = parsed.tags == [Tags::Tag.new(name, args)]
+        problem = if name == "keys" && !read_back
+                    "keys cannot be empty, start or end with spaces, or contain ( ) [ ] or a comma"
+                  elsif !read_back
+                    "#{name.inspect} is not a tag name"
+                  elsif name == "keys" && keys.uniq.size < keys.size
+                    "keys are listed more than once"
+                  elsif name == TABLE_TAG
+                    table_tag_problems(parsed, prefix: prefix).first&.last
+                  else
+                    column_tag(parsed, ANY_COLUMN, prefix: prefix).message
+                  end
+        return tag unless problem
+
+        raise ArgumentError, "tag(#{[name.to_sym, *keys].map(&:inspect).join(", ")}): #{problem}"
+      end
+
       # The plan for the database behind connection. The sync and lint both read it this way.
       def read(connection, config)
         new(Catalog.new(connection, schema: config.source_schema).tables,
