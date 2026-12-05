@@ -147,26 +147,22 @@ module RailsMaskedReplica
       statements.join(";\n")
     end
 
-    # Grants on the previous copy (to the whole table or to columns that are still copied), written for the
-    # working table. The owner's own privileges are left out: the new table has the same owner.
+    # Grants on the previous copy ($1), to the whole table or to columns that are still copied ($3), written
+    # for the working table ($2). The owner's own privileges are left out: the new table has the same owner.
     GRANTS_SQL = <<~SQL
-      WITH previous AS (
-        SELECT c.oid, c.relacl, c.relowner FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = $1 AND c.relname = $2
-      ), entries AS (
-        SELECT NULL::name AS column_name, a.* FROM previous p CROSS JOIN LATERAL aclexplode(p.relacl) a
-        WHERE a.grantee <> p.relowner
+      SELECT format('GRANT %s%s ON TABLE %s TO %s%s', a.privilege_type,
+                    CASE WHEN s.column_name IS NULL THEN '' ELSE format(' (%I)', s.column_name) END, $2::text,
+                    CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,
+                    CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+      FROM (
+        SELECT NULL::name AS column_name, c.relowner AS owner, c.relacl AS acl
+        FROM pg_class c WHERE c.oid = to_regclass($1::text)
         UNION ALL
-        SELECT att.attname, a.* FROM previous p
-        JOIN pg_attribute att ON att.attrelid = p.oid AND att.attnum > 0 AND NOT att.attisdropped
-        CROSS JOIN LATERAL aclexplode(att.attacl) a
-        WHERE a.grantee <> p.relowner AND att.attname = ANY ($4::text[])
-      )
-      SELECT format('GRANT %s%s ON TABLE %s TO %s%s', e.privilege_type,
-                    CASE WHEN e.column_name IS NULL THEN '' ELSE format(' (%I)', e.column_name) END, $3::text,
-                    CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END,
-                    CASE WHEN e.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
-      FROM entries e LEFT JOIN pg_roles r ON r.oid = e.grantee
+        SELECT att.attname, c.relowner, att.attacl
+        FROM pg_class c JOIN pg_attribute att ON att.attrelid = c.oid
+        WHERE c.oid = to_regclass($1::text) AND att.attname = ANY ($3::text[])
+      ) s, aclexplode(s.acl) a
+      WHERE a.grantee <> s.owner
     SQL
     private_constant :GRANTS_SQL
 
@@ -176,9 +172,8 @@ module RailsMaskedReplica
       new_key = Identifiers.quote(Identifiers.primary_key(table.name))
       columns = PG::TextEncoder::Array.new.encode(table.columns.map(&:name))
       @schema.replacing do |connection|
-        grants = connection.exec_params(GRANTS_SQL, [@target_schema, table.name, @schema.name(working), columns])
-        connection.exec(grants.column_values(0).join(";\n")) if grants.ntuples.positive?
-        connection.exec(<<~SQL)
+        grants = connection.exec_params(GRANTS_SQL, [@schema.name(table.name), @schema.name(working), columns])
+        connection.exec([*grants.column_values(0), <<~SQL].join(";\n"))
           DROP TABLE IF EXISTS #{@schema.name(table.name)};
           ALTER TABLE #{@schema.name(working)} RENAME TO #{Identifiers.quote(table.name)};
           ALTER TABLE #{@schema.name(table.name)} RENAME CONSTRAINT #{old_key} TO #{new_key};
