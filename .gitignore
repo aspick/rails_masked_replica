@@ -1,0 +1,8 @@
+/.bundle/
+/vendor/bundle/
+/pkg/
+/coverage/
+/tmp/
+Gemfile.lock
+.rspec_status
+.ruby-version

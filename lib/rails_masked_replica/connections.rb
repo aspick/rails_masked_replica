@@ -1,0 +1,85 @@
+# frozen_string_literal: true
+
+require "securerandom"
+
+module RailsMaskedReplica
+  # Opens the source and target connections and refuses to run when both point to the same database
+  # (the sync drops and renames tables on the target).
+  module Connections
+    APPLICATION_NAME = "rails_masked_replica"
+
+    # Values travel as text from one server to the other: pin every setting that changes the text form
+    # (and keep the NOTICEs of IF EXISTS / IF NOT EXISTS out of the output).
+    SESSION_SETTINGS = <<~SQL
+      SET client_min_messages = warning;
+      SET TimeZone = 'UTC';
+      SET DateStyle = 'ISO, YMD';
+      SET IntervalStyle = 'postgres';
+      SET extra_float_digits = 3;
+      SET bytea_output = 'hex';
+    SQL
+
+    module_function
+
+    def connect(params, role:)
+      raise ConfigurationError, "the #{role} database is not configured" if params.nil?
+
+      connection =
+        if params.is_a?(Hash)
+          PG.connect(params.merge(application_name: "#{APPLICATION_NAME}:#{role}", connect_timeout: 10))
+        else
+          PG.connect(params.to_s, application_name: "#{APPLICATION_NAME}:#{role}", connect_timeout: 10)
+        end
+      connection.set_client_encoding("UTF8")
+      connection.exec(SESSION_SETTINGS)
+      connection
+    rescue PG::Error => e
+      # The message of a connection error names the host and the user: keep only the class.
+      raise ConfigurationError, "could not connect to the #{role} database (#{e.class.name})", cause: nil
+    end
+
+    def with_source(config, &)
+      with_connection(config.source_params, role: "source", &)
+    end
+
+    def with_target(config, &)
+      with_connection(config.target_params, role: "target", &)
+    end
+
+    def with_connection(params, role:)
+      connection = connect(params, role: role)
+      yield connection
+    ensure
+      connection&.close
+    end
+
+    # Refuses to sync into the source database. Compares the configured values first, then looks
+    # for the source session (marked with a random application_name) from the target session.
+    def ensure_different_databases!(source, target, source_params:, target_params:)
+      raise ConfigurationError, "the source and the target are the same database" if source_params == target_params
+
+      marker = "#{APPLICATION_NAME}:source:#{SecureRandom.hex(8)}"
+      source.exec_params("SELECT set_config('application_name', $1, false)", [marker])
+      found = target.exec_params(
+        "SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND application_name = $2 AND datname = current_database()",
+        [source.backend_pid, marker]
+      ).ntuples.positive?
+      raise ConfigurationError, "the source and the target are the same database" if found
+    end
+
+    # PG.connect parameters from the Active Record configuration (used when DATABASE_URL is not set).
+    def params_from_active_record
+      return nil unless defined?(::ActiveRecord::Base)
+
+      config = ::ActiveRecord::Base.connection_db_config.configuration_hash
+      return config[:url] if config[:url]
+
+      known = PG::Connection.conndefaults_hash.keys.map(&:to_sym)
+      renamed = { database: :dbname, username: :user }
+      config.each_with_object({}) do |(key, value), params|
+        name = renamed.fetch(key.to_sym, key.to_sym)
+        params[name] = value if known.include?(name) && !value.nil?
+      end
+    end
+  end
+end
