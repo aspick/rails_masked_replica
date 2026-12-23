@@ -42,34 +42,29 @@ module RailsMaskedReplica
     rescue PG::Error => e
       connection&.close
       # The message of a connection error names the host and the user: keep only the class and the timeout.
-      reason = [e.class.name, ("timeout" if timeout?(e))].compact.join(", ")
+      reason = "#{e.class.name}#{", timeout" if timeout?(e)}"
       raise ConfigurationError, "could not connect to the #{role} database (#{reason})", cause: nil
     end
 
-    # Opens a connection. A server that gives no answer in time is tried again after each of
-    # config.connect_retry_waits, because it may only be stalled. Any other failure (a refused connection,
-    # a wrong password, an unknown database) is raised at once: waiting does not fix it.
+    # Opens a connection, trying again after each of config.connect_retry_waits while the server gives no answer.
     def open_connection(config, params, role:)
       options = { application_name: "#{APPLICATION_NAME}:#{role}", connect_timeout: config.connect_timeout }
       waits = config.connect_retry_waits.to_a
-      started_at = monotonic_now
+      started = monotonic_ms
       attempt = 1
+      progress = -> { "attempt=#{attempt}/#{waits.size + 1} elapsed_ms=#{monotonic_ms - started}" }
       begin
         connection = params.is_a?(Hash) ? PG.connect(params.merge(options)) : PG.connect(params.to_s, **options)
       rescue PG::ConnectionBad => e
-        raise if attempt > waits.size || !timeout?(e)
-
         wait = waits[attempt - 1]
-        config.logger&.warn("no answer from the #{role} database, trying again in #{wait}s: " \
-                            "attempt=#{attempt}/#{waits.size + 1} elapsed_ms=#{elapsed_ms(started_at)}")
+        raise unless wait && timeout?(e)
+
+        config.logger&.warn("no answer from the #{role} database, trying again in #{wait}s: #{progress.call}")
         sleep(wait)
         attempt += 1
         retry
       end
-      if attempt > 1
-        config.logger&.info("connected to the #{role} database after a retry: " \
-                            "attempt=#{attempt}/#{waits.size + 1} elapsed_ms=#{elapsed_ms(started_at)}")
-      end
+      config.logger&.info("connected to the #{role} database after a retry: #{progress.call}") if attempt > 1
       connection
     end
 
@@ -77,12 +72,8 @@ module RailsMaskedReplica
       error.is_a?(PG::ConnectionBad) && error.message.match?(TIMEOUT_MESSAGE)
     end
 
-    def monotonic_now
-      Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    end
-
-    def elapsed_ms(started_at)
-      ((monotonic_now - started_at) * 1000).round
+    def monotonic_ms
+      Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
     end
 
     def with_source(config, &)

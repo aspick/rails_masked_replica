@@ -37,8 +37,8 @@ RSpec.describe RailsMaskedReplica::Connections, :db do
     nil # The other side closed the connection.
   end
 
-  def target_through(port)
-    { host: "127.0.0.1", port: port, dbname: target.db, user: target.user, password: target.pass }
+  def target_through(port, host: "127.0.0.1", dbname: target.db)
+    { host: host, port: port, dbname: dbname, user: target.user, password: target.pass }
   end
 
   let(:config) { RailsMaskedReplica.config }
@@ -98,9 +98,7 @@ RSpec.describe RailsMaskedReplica::Connections, :db do
   end
 
   it "does not try again when the server rejects the connection, even if a name looks like a timeout" do
-    config.target_url = {
-      host: target.host, port: target.port, user: target.user, password: target.pass, dbname: "timeout expired"
-    }
+    config.target_url = target_through(target.port, host: target.host, dbname: "timeout expired")
 
     expect(RailsMaskedReplica.sync.error).to match(/\Acould not connect to the target database \(PG::\w+\)\z/)
     expect(described_class).not_to have_received(:sleep)
