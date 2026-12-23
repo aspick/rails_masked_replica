@@ -103,6 +103,8 @@ RailsMaskedReplica.configure do |config|
   config.source_schema = "public"
   config.target_schema = "public"
   config.lock_timeout = "5s"                         # how long a swap may wait for readers
+  config.connect_timeout = 10                        # seconds one attempt to connect may take
+  config.connect_retry_waits = [5, 15]               # seconds before each new attempt after a timeout
   config.on_failure = ->(report) { MyAlerts.notify("replica sync failed: #{report.summary}") }
 end
 ```
@@ -124,6 +126,13 @@ The task exits 1 when the run failed. `RailsMaskedReplica.sync` does the same fr
 A run fails when it cannot start, when a table cannot be copied or swapped, or when a tagged table
 cannot be synced (no primary key, primary key not public, a broken table tag). Untagged columns do not
 fail a run; they are logged as problems and left out.
+
+A database that gives no answer within `connect_timeout` is tried again after each of
+`connect_retry_waits`: with the defaults, three attempts over about 50 seconds per database. Each retry
+and a connection that needed one are logged (`attempt=2/3 elapsed_ms=15210`), and the error says `timeout`
+when the last attempt had no answer either. Every other failure to connect (a refused connection, a wrong
+password, an unknown database) is reported at once. The same goes for `freshness` and the other tasks;
+where a wait of that length is too long, set shorter waits, or `[]` to try only once.
 
 `config.on_complete` is called with the report after every run; `config.on_failure` after a failed one.
 A run skipped because another one holds the lock calls neither.
