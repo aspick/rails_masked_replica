@@ -79,6 +79,17 @@ RSpec.describe RailsMaskedReplica::Connections, :db do
     expect(log.string).not_to match(/someone|hunter2|127\.0\.0\.1|nowhere|connected to/)
   end
 
+  it "tries again when one address gives no answer and the next one refuses the connection" do
+    config.connect_retry_waits = [5]
+    report = stalled_server do |port|
+      config.target_url = target_through("#{port},1", host: "127.0.0.1,127.0.0.1")
+      RailsMaskedReplica.sync
+    end
+
+    expect(report.error).to eq("could not connect to the target database (PG::ConnectionBad, timeout)")
+    expect(described_class).to have_received(:sleep).once.with(5)
+  end
+
   it "tries only once without waits" do
     config.connect_retry_waits = []
     result = stalled_server do |port|

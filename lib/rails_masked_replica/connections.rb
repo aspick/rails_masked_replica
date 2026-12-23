@@ -25,9 +25,10 @@ module RailsMaskedReplica
       SET idle_in_transaction_session_timeout = 0;
     SQL
 
-    # How the message of pg ends when a server gave no answer within connect_timeout. A failed connection
-    # has no SQLSTATE, so the message is the only way to tell this from a rejected one.
-    TIMEOUT_MESSAGE = /timeout expired\s*\z/
+    # How a line of pg's message ends when a server gave no answer within connect_timeout. A failed connection
+    # has no SQLSTATE, so the message is the only way to tell this from a rejected one. A host with several
+    # addresses has a line for each: one address without an answer is enough, whatever the others said.
+    TIMEOUT_MESSAGE = /timeout expired$/
 
     module_function
 
