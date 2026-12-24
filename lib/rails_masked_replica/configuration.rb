@@ -31,6 +31,13 @@ module RailsMaskedReplica
     # How long the swap of a table may wait for readers of the old table (a PostgreSQL interval).
     attr_accessor :lock_timeout
 
+    # How long one attempt to connect may take (whole seconds; 0 waits forever).
+    attr_accessor :connect_timeout
+
+    # Seconds to wait before each new attempt when a database gave no answer within connect_timeout.
+    # One attempt more than there are waits; [] never tries again. Other failures are never tried again.
+    attr_accessor :connect_retry_waits
+
     # Key of the advisory lock taken on the target so that two runs never overlap.
     attr_writer :advisory_lock_key
 
@@ -52,6 +59,8 @@ module RailsMaskedReplica
       @status_table = "_sync_status"
       @runs_table = "_sync_runs"
       @lock_timeout = "5s"
+      @connect_timeout = 10
+      @connect_retry_waits = [5, 15]
       @logger = Logger.new($stdout, progname: "rails_masked_replica")
     end
 

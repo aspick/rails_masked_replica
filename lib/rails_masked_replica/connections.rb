@@ -25,45 +25,80 @@ module RailsMaskedReplica
       SET idle_in_transaction_session_timeout = 0;
     SQL
 
+    # How a line of pg's message ends when a server gave no answer within connect_timeout. A failed connection
+    # has no SQLSTATE, so the message is the only way to tell this from a rejected one. A host with several
+    # addresses has a line for each: one address without an answer is enough, whatever the others said.
+    TIMEOUT_MESSAGE = /timeout expired$/
+
     module_function
 
-    def connect(params, role:)
+    def connect(config, params, role:)
       raise ConfigurationError, "the #{role} database is not configured" if params.nil?
 
-      options = { application_name: "#{APPLICATION_NAME}:#{role}", connect_timeout: 10 }
-      connection = params.is_a?(Hash) ? PG.connect(params.merge(options)) : PG.connect(params.to_s, **options)
+      connection = open_connection(config, params, role: role)
       connection.set_client_encoding("UTF8")
       connection.exec(SESSION_SETTINGS)
       connection.exec("SET default_transaction_read_only = on") if role == "source"
       connection
     rescue PG::Error => e
       connection&.close
-      # The message of a connection error names the host and the user: keep only the class.
-      raise ConfigurationError, "could not connect to the #{role} database (#{e.class.name})", cause: nil
+      # The message of a connection error names the host and the user: keep only the class and the timeout.
+      reason = "#{e.class.name}#{", timeout" if timeout?(e)}"
+      raise ConfigurationError, "could not connect to the #{role} database (#{reason})", cause: nil
+    end
+
+    # Opens a connection, trying again after each of config.connect_retry_waits while the server gives no answer.
+    def open_connection(config, params, role:)
+      options = { application_name: "#{APPLICATION_NAME}:#{role}", connect_timeout: config.connect_timeout }
+      waits = config.connect_retry_waits.to_a
+      started = monotonic_ms
+      attempt = 1
+      progress = -> { "attempt=#{attempt}/#{waits.size + 1} elapsed_ms=#{monotonic_ms - started}" }
+      begin
+        connection = params.is_a?(Hash) ? PG.connect(params.merge(options)) : PG.connect(params.to_s, **options)
+      rescue PG::ConnectionBad => e
+        wait = waits[attempt - 1]
+        raise unless wait && timeout?(e)
+
+        config.logger&.warn("no answer from the #{role} database, trying again in #{wait}s: #{progress.call}")
+        sleep(wait)
+        attempt += 1
+        retry
+      end
+      config.logger&.info("connected to the #{role} database after a retry: #{progress.call}") if attempt > 1
+      connection
+    end
+
+    def timeout?(error)
+      error.is_a?(PG::ConnectionBad) && error.message.match?(TIMEOUT_MESSAGE)
+    end
+
+    def monotonic_ms
+      Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
     end
 
     def with_source(config, &)
-      with_connection(config.source_params, role: "source", &)
+      with_connection(config, config.source_params, role: "source", &)
     end
 
     def with_target(config, &)
-      with_connection(config.target_params, role: "target", &)
+      with_connection(config, config.target_params, role: "target", &)
     end
 
     # Connects to both databases and refuses to go on when they are the same database.
     def with_source_and_target(config)
       source_params = config.source_params
       target_params = config.target_params
-      with_connection(target_params, role: "target") do |target|
-        with_connection(source_params, role: "source") do |source|
+      with_connection(config, target_params, role: "target") do |target|
+        with_connection(config, source_params, role: "source") do |source|
           ensure_different_databases!(source, target, same_params: source_params == target_params)
           yield source, target
         end
       end
     end
 
-    def with_connection(params, role:)
-      connection = connect(params, role: role)
+    def with_connection(config, params, role:)
+      connection = connect(config, params, role: role)
       yield connection
     ensure
       connection&.close

@@ -9,3 +9,6 @@
 - `replica_tag(:public)` in migrations (and `RailsMaskedReplica.tag` elsewhere) writes tags with the
   configured prefix and checks them; `draft` writes its lines with it.
 - A new copy of a table gets the grants of the previous copy (table and column grants, revokes kept).
+- A database that gives no answer within `connect_timeout` (10 seconds) is tried again after each of
+  `connect_retry_waits` (5 and 15 seconds). Other failures to connect are still reported at once. The
+  error of a connection that timed out now ends with `(PG::ConnectionBad, timeout)`.
